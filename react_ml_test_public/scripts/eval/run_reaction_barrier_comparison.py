@@ -84,6 +84,9 @@ if __name__ == "__main__":
                                 # (default False).
         profile_segment_halfwidth: # half-width (in index units) of each horizontal energy-level
                                 # marker, when use_react_profile_format is set (default 0.3).
+        plot_config_types:      # only applies when use_react_profile_format is set: labels each
+                                # point of the reference (DFT) series with its config_type, read
+                                # from the reference trajectory's .extxyz info line (default False).
 
     Any omitted field is set to None.
     """
@@ -139,6 +142,7 @@ if __name__ == "__main__":
     custom_colour_dict = resolved["custom_colour_dict"]
     use_react_profile_format = resolved["use_react_profile_format"]
     profile_segment_halfwidth = resolved["profile_segment_halfwidth"]
+    plot_config_types = resolved["plot_config_types"]
     del resolved
 
     # resolve the requested device (i.e. fall back to 'cpu' if the GPU is not available)
@@ -158,6 +162,7 @@ if __name__ == "__main__":
                                 custom_colour_dict=custom_colour_dict,
                                 use_react_profile_format=use_react_profile_format,
                                 profile_segment_halfwidth=profile_segment_halfwidth,
+                                plot_config_types=plot_config_types,
                                 line_width=2.0)
 
     # run the comparison (see helpers/model_eval.py): writes the energy-error /

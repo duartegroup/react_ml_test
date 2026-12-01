@@ -516,6 +516,36 @@ def format_orca_irc_block(irc_entries: List[tuple]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# %geom block keys (lowercased) whose value is a quoted string; mirrors
+# _ORCA_IRC_QUOTED_KEYS - InHessName is the one filename among the otherwise bare
+# enum (InHess Read) / integer (Recalc_Hess 5) settings
+_ORCA_GEOM_QUOTED_KEYS = {"inhessname"}
+
+
+def format_orca_geom_block(geom_entries: List[tuple]) -> str:
+    """
+    Format the lines of an ORCA ``%geom`` block from ``(key, value)`` pairs.
+
+    Like ``%irc``, ORCA's ``%geom`` block mixes a quoted filename (``InHessName
+    "name.hess"``) with bare keyword enums (``InHess Read``) and bare numbers
+    (``Recalc_Hess 5``), so only the keys in ``_ORCA_GEOM_QUOTED_KEYS`` are quoted.
+
+    Parameters:
+        geom_entries (list): (key, value) pairs, e.g. [("Recalc_Hess", 5)]
+
+    Returns:
+        (str): The block, e.g. ``%geom\\n  Recalc_Hess 5\\nend\\n``
+    """
+
+    lines = ["%geom"]
+    for key, value in geom_entries:
+        rendered = _orca_block_value(value) if key.lower() in _ORCA_GEOM_QUOTED_KEYS else value
+        lines.append(f"  {key} {rendered}")
+    lines.append("end")
+
+    return "\n".join(lines) + "\n"
+
+
 def insert_orca_input_block(input_fpath: str, block: str) -> None:
     """
     Insert a block into a generated ORCA input file, after the leading ``!`` line.

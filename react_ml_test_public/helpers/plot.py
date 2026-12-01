@@ -382,7 +382,7 @@ def index_plot(datasets: List[np.array],
                 normal_indices = indices[~highlight_mask]
                 highlight_indices = indices[highlight_mask]
 
-                plt.scatter(normal_indices, dataset[~highlight_mask])
+                plt.scatter(normal_indices, dataset[~highlight_mask], s=plot_settings.point_size)
                 plt.scatter(highlight_indices, dataset[highlight_mask], color='orange', s=plot_settings.point_size)
             elif y_errors is not None and y_errors[i] is not None:
                 plt.errorbar(indices, dataset, yerr=y_errors[i],
@@ -447,6 +447,7 @@ def react_profile_plot(datasets: List[np.array],
                        save_fp: str = None,
                        fig_size: tuple = SINGLE_COLUMN_FIG_SIZE,
                        shade_region: tuple = None,
+                       point_labels: List[str] = None,
                        plot_settings: PlotSettings = PlotSettings(),):
     """
     Creates a traditional organic-chemistry-style reaction profile plot and saves it as a PNG
@@ -459,6 +460,11 @@ def react_profile_plot(datasets: List[np.array],
     custom_alpha_list / custom_linestyle_list / line_width select each series' styling exactly as
     in index_plot), minus ``plot_as_lines`` / ``highlight_indices``, since every dataset here is
     always drawn in the reaction-profile style.
+
+    ``point_labels``, when given, is a list of strings (one per point, matching the length of
+    each dataset) that is drawn just above each point of the reference / baseline (DFT) series -
+    i.e. every series named in ``plot_settings.reference_indices`` - and left blank for any
+    point whose label is falsy (e.g. None or "").
 
     Parameters:
         data (iterable): The dataset to plot.
@@ -479,9 +485,12 @@ def react_profile_plot(datasets: List[np.array],
     alphas = plot_settings.custom_alpha_list if plot_settings.custom_alpha_list is not None else [1.0] * len(datasets)
 
     assert all([len(dataset) == len(indices) for dataset in datasets])
+    if point_labels is not None:
+        assert len(point_labels) == len(indices), (
+            "point_labels must have one entry per point in each dataset.")
 
     half_width = plot_settings.profile_segment_halfwidth
-    marker_linewidth = 1.5
+    marker_linewidth = 3.0
 
     colour_index, alpha_index = 0, 0
     for i, (dataset, dataset_label) in enumerate(zip(datasets, dataset_labels)):
@@ -496,6 +505,15 @@ def react_profile_plot(datasets: List[np.array],
                 plt.plot([x + half_width, x + 1 - half_width], [dataset[x], dataset[x + 1]],
                             color=colour, linestyle='-', linewidth=0.3,
                             zorder=z_order, alpha=alpha)
+
+            # label each point of the reference / baseline series, if requested
+            if point_labels is not None:
+                for x in indices:
+                    label = point_labels[x]
+                    if label:
+                        plt.annotate(label, (x, dataset[x]), xytext=(0, 5),
+                                    textcoords='offset points', ha='center',
+                                    fontsize=6, zorder=z_order + 2)
         else:
             colour = colours[colour_index]
             alpha = alphas[alpha_index]
@@ -787,7 +805,7 @@ def violin_plot(model_datasets: List[List[np.array]],
         clip_offset = 0.5 if num_comps <= 1 else (1 if comp_index == 0 else 0)
         positions = [k + 1 + possible_offsets[base_rank] for k in range(len(dataset_names))]
         y = [model_datasets[i][j] for i in range(len(dataset_names))]
-        parts = ax.violinplot(y, positions=positions, widths=0.22, showmeans=False, showmedians=True)
+        parts = ax.violinplot(y, positions=positions, widths=0.12, showmeans=False, showmedians=True)
 
         for k, body in enumerate(parts["bodies"]):
             body.set_facecolor(plot_settings.custom_colour_list[j])

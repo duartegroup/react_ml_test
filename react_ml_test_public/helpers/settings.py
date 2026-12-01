@@ -609,6 +609,9 @@ class PlotSettings(NamedTuple):
                                             # interpolated line segments (see index_plot)
     profile_segment_halfwidth: float = 0.3  # half-width (in index units) of each horizontal
                                             # energy-level marker, when use_react_profile_format
+    plot_config_types: bool = False  # when use_react_profile_format is set, label each
+                                     # reference (DFT / baseline) marker in react_profile_plot
+                                     # with its xyz config_type (see point_labels)
     grid_lines: bool = False
     horizontal_ref_line: float = None
     reverse_x: bool = False

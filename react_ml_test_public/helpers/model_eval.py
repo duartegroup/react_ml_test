@@ -325,6 +325,10 @@ def reaction_barrier_comparison(model_names: List[str],
                           reaction profile (a thick horizontal energy-level marker over each
                           point, joined by thin lines) instead of straight interpolated line
                           segments; ``profile_segment_halfwidth`` sets each marker's half-width.
+                          ``plot_config_types`` only applies when ``use_react_profile_format``
+                          is set: it labels each point of the reference (DFT) series with its
+                          ``config_type``, read from the reference trajectory's .extxyz info
+                          line, via ``react_profile_plot``'s ``point_labels``.
     :param plot: whether to produce the per-reaction energy-error / reaction-profile /
                 force-error plots (the CSV is always written, and the returned error values
                 are always computed, regardless of this flag).
@@ -378,6 +382,7 @@ def reaction_barrier_comparison(model_names: List[str],
     custom_colour_dict = global_plot_settings.custom_colour_dict
     use_react_profile_format = global_plot_settings.use_react_profile_format
     profile_segment_halfwidth = global_plot_settings.profile_segment_halfwidth
+    plot_config_types = global_plot_settings.plot_config_types
     line_width = global_plot_settings.line_width
 
     model_dir = resolve_model_dir(model_dir)
@@ -435,7 +440,7 @@ def reaction_barrier_comparison(model_names: List[str],
         save_fp = f"{plot_dir}/irc/{test_set_name}_{save_name}_energy_errors.png"
         index_plot(energy_errors,                   formatted_model_names,
                    save_fp,
-                   plot_as_lines=[i for i in range(len(formatted_model_names))],  # or, only 0
+                #    plot_as_lines=[i for i in range(len(formatted_model_names))],  # or, only 0
                    plot_settings=energy_plot_settings
                   )
         logger.info(f"Saved energy error index plot to {save_fp}...")
@@ -472,9 +477,15 @@ def reaction_barrier_comparison(model_names: List[str],
 
 
         if use_react_profile_format:
+            point_labels = None
+            if plot_config_types:
+                ref_configs = flexible_ase_read(test_trj_fpath, custom_xyz_parser)
+                point_labels = [config.info.get("config_type") for config in ref_configs]
+
             react_profile_plot(combined_datasets,
                 dataset_names,
                 save_fp,
+                point_labels=point_labels,
                 plot_settings=step_plot_settings,
             )
         else:

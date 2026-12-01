@@ -194,6 +194,11 @@ def resolve_reaction_barrier_comparison_yaml(input_yaml_fpath: str, parser=None)
     line segments (see ``index_plot``); ``profile_segment_halfwidth`` (default 0.3) sets each
     marker's half-width in index units.
 
+    The optional ``plot_config_types`` field (default False) only applies when
+    ``use_react_profile_format`` is set: it labels each point of the reference (DFT) series in
+    the reaction-profile plot with its ``config_type``, read from the reference trajectory's
+    .extxyz info line (see ``react_profile_plot``'s ``point_labels``).
+
     The optional ``split_violin_by_config_type`` field (default False, run_multi_react_barrier.py
     only) splits the aggregate energy- / force-error violin plots into one column per
     ``config_type`` found in each trajectory's .extxyz info line (e.g. "TS" / "min"), in place of
@@ -203,6 +208,17 @@ def resolve_reaction_barrier_comparison_yaml(input_yaml_fpath: str, parser=None)
     passed straight through to ``reaction_barrier_comparison`` as its ``plot`` argument: when set,
     each trajectory's own energy-error / reaction-profile / force-error plots are produced too, in
     addition to the aggregate violin / scaling plots run_multi_react_barrier.py always produces.
+
+    The optional ``violin_x_labels`` field (run_multi_react_barrier.py only) overrides the
+    ``dataset_names`` (x-axis column labels) used for the aggregate energy- / force-error violin
+    plots, in place of the ``config_type`` values ``split_violin_by_config_type`` derives (or
+    "All Profiles" when that is unset). Its length must match the number of dataset columns.
+
+    The optional ``config_type_groupings`` field (run_multi_react_barrier.py only, and only
+    applies when ``split_violin_by_config_type`` is set) is a list of lists of ``config_type``
+    strings, e.g. ``[["RS", "PS"], ["TS", "Int"]]``, grouping those config_types into a single
+    violin-plot column apiece instead of giving each its own; any config_type not named in any
+    grouping still gets its own column.
     """
     input_config = _load_yaml_config(input_yaml_fpath, parser)
 
@@ -257,8 +273,16 @@ def resolve_reaction_barrier_comparison_yaml(input_yaml_fpath: str, parser=None)
     show_legend = input_config.get("show_legend", False)
     use_react_profile_format = input_config.get("use_react_profile_format", False)
     profile_segment_halfwidth = input_config.get("profile_segment_halfwidth", 0.3)
+    plot_config_types = _as_bool(input_config.get("plot_config_types", False), default=False)
     split_violin_by_config_type = input_config.get("split_violin_by_config_type", False)
     plot_each_barrier = input_config.get("plot_each_barrier", False)
+    violin_x_labels = input_config.get("violin_x_labels", None)
+    config_type_groupings = input_config.get("config_type_groupings", None)
+    if config_type_groupings is not None and (
+            not isinstance(config_type_groupings, list)
+            or not all(isinstance(group, list) and group for group in config_type_groupings)):
+        _error(parser, "'config_type_groupings' must be a list of non-empty lists of "
+                       "config_type strings, e.g. [['RS', 'PS'], ['TS', 'Int']].")
     cust_legend_colours = input_config.get("cust_legend_colours", ["black"])
     cust_legend_labels = input_config.get("cust_legend_labels", ["DFT"])
     cust_legend_linestyles = input_config.get("cust_legend_linestyles", ["dashed"])
@@ -341,8 +365,11 @@ def resolve_reaction_barrier_comparison_yaml(input_yaml_fpath: str, parser=None)
         "show_legend": show_legend,
         "use_react_profile_format": use_react_profile_format,
         "profile_segment_halfwidth": profile_segment_halfwidth,
+        "plot_config_types": plot_config_types,
         "split_violin_by_config_type": split_violin_by_config_type,
         "plot_each_barrier": plot_each_barrier,
+        "violin_x_labels": violin_x_labels,
+        "config_type_groupings": config_type_groupings,
         "cust_legend_colours": cust_legend_colours,
         "cust_legend_labels": cust_legend_labels,
         "cust_legend_linestyles": cust_legend_linestyles,
@@ -1228,10 +1255,14 @@ def _parse_orca_irc(irc_config, calc_type, parser=None):
     in which case no block is written into the generated input.
 
     ``irc`` must be a mapping of block keys to values (unlike ``basis``, every ``%irc``
-    key is distinct, so there's no repeating-entry case to support), and must set
-    ``Hess_Filename`` (the .hess file IRC reads the initial Hessian from) - there is no
-    sensible default for it. ``InitHess`` defaults to ``"read"`` when unset, since the
-    whole point of supplying ``Hess_Filename`` is normally to read it:
+    key is distinct, so there's no repeating-entry case to support). ``Hess_Filename``
+    (the .hess file IRC reads the initial Hessian from) may be left unset - when every
+    other setting in the YAML is driven over a whole ``input_fpaths`` list, one literal
+    Hess_Filename could not be right for all of them anyway, so the script instead fills
+    in one per generated input (``"<input_name>_<i>.hess"``, see
+    ``save_orca_inputs_from_xyz``) when the YAML doesn't set it explicitly. ``InitHess``
+    defaults to ``"read"`` when unset, since the whole point of supplying Hess_Filename
+    (explicitly, or left to the script) is normally to read it:
 
         calc_type: irc
         irc:
@@ -1250,25 +1281,96 @@ def _parse_orca_irc(irc_config, calc_type, parser=None):
                        "calc_type: 'irc' is set.")
 
     irc_entries = [_orca_irc_pair(key, value, parser) for key, value in irc_config.items()]
-    if not any(key.lower() == "hess_filename" for key, _ in irc_entries):
-        _error(parser, "'irc' must set 'Hess_Filename' (the .hess file IRC reads the "
-                       "initial Hessian from) when calc_type: 'irc' is set.")
     if not any(key.lower() == "inithess" for key, _ in irc_entries):
         irc_entries.insert(0, ("InitHess", "read"))
     return irc_entries
 
 
+# The keys of ORCA's %geom block, spelled as ORCA documents them; a key given in any
+# other case is normalised onto these, same as _ORCA_IRC_BLOCK_KEYS
+_ORCA_GEOM_BLOCK_KEYS = ("InHess", "InHessName", "Recalc_Hess")
+_ORCA_GEOM_BLOCK_KEYS_BY_LOWER = {key.lower(): key for key in _ORCA_GEOM_BLOCK_KEYS}
+
+
+def _orca_geom_pair(key, value, parser=None):
+    """Normalise one ORCA ``%geom`` block key / value pair from the input YAML."""
+    key = str(key).strip()
+    if len(key.split()) != 1:
+        _error(parser, f"'geom' block keys must be a single word, got: {key!r}.")
+    # normalise a known key onto ORCA's own spelling (e.g. "inhessname" -> "InHessName")
+    key = _ORCA_GEOM_BLOCK_KEYS_BY_LOWER.get(key.lower(), key)
+
+    # strip the quotation marks an InHessName value may have in the YAML, if any
+    value = str(value).strip()
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    if not value:
+        _error(parser, f"Missing value for the 'geom' block key {key!r}.")
+
+    return key, value
+
+
+def _parse_orca_geom(geom_config, calc_type, parser=None):
+    """Parse the optional ``geom`` field of the save_dft_inputs_from_xyz YAML.
+
+    Returns a list of ORCA ``%geom`` block ``(key, value)`` pairs (see
+    ``helpers.io.format_orca_geom_block``), or None when ``calc_type`` is not
+    ``"ts_opt"`` or the field is left unset, in which case no block is written into the
+    generated input.
+
+    Unlike ``_parse_orca_irc``'s ``Hess_Filename`` / ``InitHess`` pairing, ``InHess`` is
+    NOT defaulted in when ``InHessName`` is left unset: reading a precomputed Hessian is
+    optional for a TS optimisation (``Recalc_Hess`` alone - periodically recomputing the
+    Hessian from scratch during the optimisation - is a complete setting on its own), so
+    when ``InHessName`` is unset the ``%geom`` block holds only whatever else was given
+    (e.g. just ``Recalc_Hess``), with no ``InHess`` line. When ``InHessName`` IS set,
+    ``InHess`` defaults to ``"Read"`` if the YAML doesn't set it explicitly, since that
+    is the only sensible value to pair with a Hessian file name to read it from:
+
+        calc_type: ts_opt
+        geom:
+          InHessName: "guajadial_constrain_opt_wB97M.hess"
+          Recalc_Hess: 5
+    """
+    if calc_type != "ts_opt":
+        if geom_config is not None:
+            _error(parser, "'geom' is only used with calc_type: 'ts_opt', but the input "
+                           f"YAML sets it with calc_type: {calc_type!r}.")
+        return None
+
+    if geom_config is None:
+        return None
+    if not isinstance(geom_config, dict) or not geom_config:
+        _error(parser, "'geom' must be a mapping of %geom block keys to values "
+                       "(e.g. InHessName: ..., Recalc_Hess: 5).")
+
+    geom_entries = [_orca_geom_pair(key, value, parser) for key, value in geom_config.items()]
+    has_inhessname = any(key.lower() == "inhessname" for key, _ in geom_entries)
+    has_inhess = any(key.lower() == "inhess" for key, _ in geom_entries)
+    if has_inhessname and not has_inhess:
+        geom_entries.insert(0, ("InHess", "Read"))
+    return geom_entries
+
+
 def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
     """Load + process the input YAML for save_dft_inputs_from_xyz.py.
 
-    The YAML specifies the .xyz configuration file to convert, the level of theory
+    The YAML specifies the .xyz configuration file(s) to convert, the level of theory
     (``method: orca`` / ``vasp``) with that method's settings, and where the input files
     are written. Returns a flat dict of the config variables that the script's ``__main__``
     declares.
 
-    A relative ``input_fpath`` that does not resolve from the current working directory is
-    taken to be relative to the optional ``data_dir`` field (default ``DATA_DIR``), so it
-    can be spelled from either the repository root or the data root, and ``out_dir`` (which
+    Exactly one of ``input_fpath`` (a single .xyz path) or ``input_fpaths`` (a list of
+    them) must be set; every other setting in the YAML applies to each of them alike, so
+    a list generates a separate input for every path in it with the same settings, rather
+    than needing one YAML per path. ``input_fpath`` in the returned dict is the single
+    resolved path (or None when ``input_fpaths`` was used instead); ``input_fpaths`` is
+    always a list, holding that one path when ``input_fpath`` was used, so the script's
+    ``__main__`` can loop over it unconditionally.
+
+    A relative path that does not resolve from the current working directory is taken to
+    be relative to the optional ``data_dir`` field (default ``DATA_DIR``), so it can be
+    spelled from either the repository root or the data root, and ``out_dir`` (which
     defaults to ``DFT_DIR``, i.e. ``out/dft``) is the directory the per-config input
     directories are created under. The ORCA settings (``n_cores``, ``orca_keywords``,
     ``max_core``) are returned for the script to apply to the mlptrain / autode configs,
@@ -1280,14 +1382,18 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
     and is returned as its ``(key, value)`` pairs for the script to write into each
     generated input file (see ``_parse_orca_basis``).
 
-    The optional ``calc_type`` field (``"sp"`` / ``"opt"`` / ``"irc"``, default ``"sp"``)
-    appends the matching literal ORCA job-type keyword (``Opt`` / ``IRC``) onto the
-    returned ``orca_keywords`` (which must then be set explicitly in the YAML, so there's
-    a list to append to), left untouched for the default ``"sp"``. ``calc_type: "irc"``
-    additionally requires the ``irc`` field (see ``_parse_orca_irc``), a mapping of
-    ``%irc`` block keys ORCA needs but ``orca_keywords`` cannot express (most usefully
-    ``Hess_Filename``, the .hess file IRC reads the initial Hessian from), returned as
-    its ``(key, value)`` pairs for the script to write into each generated input file.
+    The optional ``calc_type`` field (``"sp"`` / ``"opt"`` / ``"irc"`` / ``"ts_opt"``,
+    default ``"sp"``) appends the matching literal ORCA job-type keyword (``Opt`` /
+    ``IRC`` / ``OptTS``) onto the returned ``orca_keywords`` (which must then be set
+    explicitly in the YAML, so there's a list to append to), left untouched for the
+    default ``"sp"``. ``calc_type: "irc"`` additionally requires the ``irc`` field (see
+    ``_parse_orca_irc``), a mapping of ``%irc`` block keys ORCA needs but
+    ``orca_keywords`` cannot express (most usefully ``Hess_Filename``, the .hess file IRC
+    reads the initial Hessian from), returned as its ``(key, value)`` pairs for the
+    script to write into each generated input file. ``calc_type: "ts_opt"`` instead
+    accepts the optional ``geom`` field (see ``_parse_orca_geom``), the equivalent
+    mapping of ``%geom`` block keys (most usefully ``InHessName`` / ``Recalc_Hess``) for
+    a transition-state optimisation.
     """
     input_config = _load_yaml_config(input_yaml_fpath, parser)
 
@@ -1305,18 +1411,40 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
 
     # ===== calculation type (ORCA only) =====
     calc_type = str(input_config.get("calc_type", "sp")).lower()
-    if calc_type not in ("sp", "opt", "irc"):
-        _error(parser, f"Unrecognised calc_type: {calc_type!r} (choose from 'sp' / 'opt' / 'irc').")
+    if calc_type not in ("sp", "opt", "irc", "ts_opt"):
+        _error(parser, f"Unrecognised calc_type: {calc_type!r} "
+                       f"(choose from 'sp' / 'opt' / 'irc' / 'ts_opt').")
     if method != "orca" and calc_type != "sp":
         _error(parser, "'calc_type' is only used by the ORCA method, but the input YAML "
                        f"sets calc_type: {calc_type!r} with method: {method!r}.")
 
-    # ===== input config file =====
+    # ===== input config file(s) =====
     data_dir = input_config.get("data_dir", DATA_DIR)
-    input_fpath = resolve_data_path(str(_need("input_fpath")), data_dir)
-    if not os.path.isfile(input_fpath):
-        _error(parser, f"input_fpath not found: {input_fpath!r} "
-                       f"(relative paths are taken as relative to data_dir: {data_dir!r}).")
+    input_fpath_field = input_config.get("input_fpath", None)
+    input_fpaths_field = input_config.get("input_fpaths", None)
+    if input_fpath_field is not None and input_fpaths_field is not None:
+        _error(parser, "'input_fpath' and 'input_fpaths' are mutually exclusive: set a "
+                       "single .xyz path with 'input_fpath', or a list of them with "
+                       "'input_fpaths', not both.")
+    if input_fpath_field is None and input_fpaths_field is None:
+        _error(parser, "Missing required field 'input_fpath' (or 'input_fpaths') in "
+                       "input YAML.")
+
+    def _resolve_input_fpath(fpath):
+        fpath = resolve_data_path(str(fpath), data_dir)
+        if not os.path.isfile(fpath):
+            _error(parser, f"input_fpath not found: {fpath!r} (relative paths are "
+                           f"taken as relative to data_dir: {data_dir!r}).")
+        return fpath
+
+    if input_fpaths_field is not None:
+        if not isinstance(input_fpaths_field, list) or not input_fpaths_field:
+            _error(parser, "'input_fpaths' must be a non-empty list of .xyz paths.")
+        input_fpath = None
+        input_fpaths = [_resolve_input_fpath(fpath) for fpath in input_fpaths_field]
+    else:
+        input_fpath = _resolve_input_fpath(input_fpath_field)
+        input_fpaths = [input_fpath]
 
     # ===== ORCA settings =====
     if method == "orca":
@@ -1334,6 +1462,9 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
         if input_config.get("irc", None) is not None:
             _error(parser, "'irc' is only used by the ORCA method, but the input YAML "
                            f"sets it with method: {method!r}.")
+        if input_config.get("geom", None) is not None:
+            _error(parser, "'geom' is only used by the ORCA method, but the input YAML "
+                           f"sets it with method: {method!r}.")
 
     n_cores = input_config.get("n_cores", None)
     n_cores = int(n_cores) if n_cores is not None else None
@@ -1345,7 +1476,7 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
     # an explicit orca_keywords list of its own to append to (there's no sensible default
     # list to mutate otherwise)
     if calc_type != "sp":
-        job_keyword = {"opt": "Opt", "irc": "IRC"}[calc_type]
+        job_keyword = {"opt": "Opt", "irc": "IRC", "ts_opt": "OptTS"}[calc_type]
         if orca_keywords is None:
             _error(parser, "'orca_keywords' must be set explicitly in the input YAML "
                            f"when calc_type: {calc_type!r} is set (so the {job_keyword!r} "
@@ -1353,6 +1484,7 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
         if not any(str(kw).lower() == job_keyword.lower() for kw in orca_keywords):
             orca_keywords = orca_keywords + [job_keyword]
     irc = _parse_orca_irc(input_config.get("irc", None), calc_type, parser)
+    geom = _parse_orca_geom(input_config.get("geom", None), calc_type, parser)
     max_core = input_config.get("max_core", None)
     max_core = float(max_core) if max_core is not None else None
     extra_name_tag = input_config.get("extra_name_tag", None)
@@ -1370,6 +1502,7 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
 
     return {
         "input_fpath": input_fpath,
+        "input_fpaths": input_fpaths,
         "charge": charge,
         "mult": mult,
         "method": method,
@@ -1378,6 +1511,7 @@ def resolve_save_dft_inputs_yaml(input_yaml_fpath: str, parser=None):
         "orca_keywords": orca_keywords,
         "basis": basis,
         "irc": irc,
+        "geom": geom,
         "max_core": max_core,
         "extra_name_tag": extra_name_tag,
         "box_size": box_size,

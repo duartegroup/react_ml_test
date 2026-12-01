@@ -16,6 +16,7 @@ from mlptrain.configurations.calculate import _method_and_keywords
 from react_ml_test_public.helpers import inputs as rmlt_inputs
 from react_ml_test_public.helpers.io import (
     format_orca_basis_block,
+    format_orca_geom_block,
     format_orca_irc_block,
     get_name_from_path,
     insert_orca_input_block,
@@ -33,7 +34,8 @@ def save_orca_inputs_from_xyz(input_fp: str,
                               out_dir: str,
                               extra_name_tag: str = None,
                               basis: list = None,
-                              irc: list = None):
+                              irc: list = None,
+                              geom: list = None):
     """
     Generate an ORCA input file for each config in an extxyz file.
 
@@ -46,7 +48,18 @@ def save_orca_inputs_from_xyz(input_fp: str,
         basis (list): Optional list of (key, value) pairs written into each input as an
                       ORCA %basis block, e.g. [("AuxJ", "aug-cc-pVTZ/JK")]
         irc (list): Optional list of (key, value) pairs written into each input as an
-                    ORCA %irc block, e.g. [("Hess_Filename", "guajadial_TS.hess")]
+                    ORCA %irc block, e.g. [("Hess_Filename", "guajadial_TS.hess")]. When
+                    it holds no "Hess_Filename" entry, one is filled in for each config
+                    generated below, matching that config's own input name
+                    ("<input_name>_<i>.hess"), since one literal filename could not be
+                    right for every config otherwise (e.g. when this is called once per
+                    path of an input_fpaths list).
+        geom (list): Optional list of (key, value) pairs written into each input as an
+                     ORCA %geom block (calc_type: "ts_opt"), e.g.
+                     [("InHessName", "guajadial_TS.hess"), ("Recalc_Hess", 5)]. Unlike
+                     irc's Hess_Filename, no filename is auto-filled in when InHessName
+                     is absent - the entries are written as given (see
+                     ``helpers.inputs._parse_orca_geom``).
     """
 
     input_name = get_name_from_path(input_fp)
@@ -66,7 +79,8 @@ def save_orca_inputs_from_xyz(input_fp: str,
     config_set.load_xyz(input_fp, charge, mult)
 
     basis_block = format_orca_basis_block(basis) if basis is not None else None
-    irc_block = format_orca_irc_block(irc) if irc is not None else None
+    irc_has_hess_filename = irc is not None and any(
+        key.lower() == 'hess_filename' for key, _ in irc)
 
     for i, config in enumerate(config_set):
         calc = Calculation(
@@ -89,8 +103,14 @@ def save_orca_inputs_from_xyz(input_fp: str,
         # basis the YAML sets is inserted into the file autode has just generated
         if basis_block is not None:
             insert_orca_input_block(calc._executor.input.filename, basis_block)
-        if irc_block is not None:
-            insert_orca_input_block(calc._executor.input.filename, irc_block)
+        if irc is not None:
+            irc_entries = irc if irc_has_hess_filename else (
+                irc + [("Hess_Filename", f'{input_name}_{i}.hess')])
+            insert_orca_input_block(calc._executor.input.filename,
+                                    format_orca_irc_block(irc_entries))
+        if geom is not None:
+            insert_orca_input_block(calc._executor.input.filename,
+                                    format_orca_geom_block(geom))
 
 
 def save_vasp_inputs_from_xyz(input_fp: str,
@@ -167,9 +187,15 @@ if __name__ == "__main__":
     Fields (path fields may reference environment variables, e.g. "$DATA/reaction_data"):
         input_fpath:          # .xyz file holding the configs to generate inputs for. A
                               # relative path is read from the cwd when it resolves there,
-                              # else from data_dir.
-        data_dir:             # data root that a relative input_fpath resolves against
-                              # (defaults to DATA_DIR in settings).
+                              # else from data_dir. Mutually exclusive with input_fpaths.
+        input_fpaths:         # a list of .xyz files, each resolved the same way as
+                              # input_fpath, instead of just one - every other setting
+                              # below applies to each of them alike, so this generates a
+                              # separate input for every path in the list rather than
+                              # needing one YAML per path. Mutually exclusive with
+                              # input_fpath.
+        data_dir:             # data root that a relative input_fpath / input_fpaths
+                              # entry resolves against (defaults to DATA_DIR in settings).
         method:               # level of theory, "orca" / "vasp".
 
         charge:               # charge of every config (method: orca).
@@ -182,10 +208,11 @@ if __name__ == "__main__":
                               # (method: orca; defaults to Config's own value).
         orca_keywords:        # ORCA keywords, applied to mlptrain's Config as a list of
                               # strings, e.g. ["WB97M-D3BJ", "def2-TZVPPD"] (method: orca).
-        calc_type:            # "sp" / "opt" / "irc" (method: orca; default "sp"). Appends
-                              # the matching literal job-type keyword ("Opt" / "IRC") onto
-                              # orca_keywords, which must then be set explicitly. "irc"
-                              # additionally requires the irc field below.
+        calc_type:            # "sp" / "opt" / "irc" / "ts_opt" (method: orca; default
+                              # "sp"). Appends the matching literal job-type keyword
+                              # ("Opt" / "IRC" / "OptTS") onto orca_keywords, which must
+                              # then be set explicitly. "irc" additionally requires the
+                              # irc field below; "ts_opt" accepts the optional geom field.
         basis:                # ORCA block input, written into each .inp as a %basis block
                               # (method: orca; optional). This is for the basis settings the
                               # ! keyword line cannot express, i.e. the auxiliary basis
@@ -196,10 +223,24 @@ if __name__ == "__main__":
                               # block (method: orca; required when calc_type: "irc"). A
                               # mapping of block keys to values, e.g.
                               # {Hess_Filename: "guajadial_TS_opt_wB97M.hess", MaxIter: 250}
-                              # - Hess_Filename is required (the .hess file IRC reads the
-                              # initial Hessian from); InitHess defaults to "read" if unset.
-        max_core:             # autode's maximum number of cores, applied to its Config
-                              # (method: orca; optional).
+                              # - Hess_Filename (the .hess file IRC reads the initial
+                              # Hessian from) may be left unset, in which case one is
+                              # filled in for each generated input to match its own name
+                              # ("<input_name>_<i>.hess"); InitHess defaults to "read" if
+                              # unset.
+        geom:                 # ORCA %geom block input, written into each .inp as a %geom
+                              # block (method: orca; optional, calc_type: "ts_opt" only).
+                              # A mapping of block keys to values, e.g.
+                              # {InHessName: "guajadial_TS_opt_wB97M.hess",
+                              # Recalc_Hess: 5} - unlike irc's Hess_Filename, InHessName
+                              # is not filled in when left unset, and in that case the
+                              # %geom block holds only the other settings given (no
+                              # InHess line); InHess defaults to "Read" when InHessName
+                              # is set and InHess itself is not.
+        max_core:             # per-core memory limit in MB, applied to autode's Config
+                              # (method: orca; optional) and written into each .inp as
+                              # the ORCA "%maxcore" value (autode's own default is
+                              # 4000 MB).
 
         box_size:             # cubic box size in Å, for the VASP POSCAR (method: vasp).
         incar_settings:       # mapping of INCAR parameters written into each INCAR, on top
@@ -226,7 +267,7 @@ if __name__ == "__main__":
     resolved = rmlt_inputs.resolve_save_dft_inputs_yaml(args.input_yaml, parser)
 
     # === 1. INPUT CONFIG / METHOD ===
-    input_fp = resolved["input_fpath"]
+    input_fpaths = resolved["input_fpaths"]
     method = resolved["method"]
     out_dir = resolved["out_dir"]
 
@@ -237,6 +278,7 @@ if __name__ == "__main__":
     orca_keywords = resolved["orca_keywords"]
     basis = resolved["basis"]
     irc = resolved["irc"]
+    geom = resolved["geom"]
     max_core = resolved["max_core"]
     extra_name_tag = resolved["extra_name_tag"]
 
@@ -254,10 +296,12 @@ if __name__ == "__main__":
     if max_core is not None:
         autodeConfig.max_core = max_core
 
-    logger.info(f"Generating {method} input files from {input_fp} in {out_dir}...")
+    for input_fp in input_fpaths:
+        logger.info(f"Generating {method} input files from {input_fp} in {out_dir}...")
 
-    if method == 'orca':
-        save_orca_inputs_from_xyz(input_fp, charge, mult, out_dir,
-                                  extra_name_tag=extra_name_tag, basis=basis, irc=irc)
-    elif method == 'vasp':
-        save_vasp_inputs_from_xyz(input_fp, box_size, incar_settings, out_dir)
+        if method == 'orca':
+            save_orca_inputs_from_xyz(input_fp, charge, mult, out_dir,
+                                      extra_name_tag=extra_name_tag, basis=basis, irc=irc,
+                                      geom=geom)
+        elif method == 'vasp':
+            save_vasp_inputs_from_xyz(input_fp, box_size, incar_settings, out_dir)

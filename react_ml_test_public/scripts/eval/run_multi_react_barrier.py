@@ -38,16 +38,33 @@ def _group_profile_indices_by_atom_count(atom_counts: np.ndarray) -> Tuple[np.nd
 
 def _split_errors_by_config_type(combined_errors: dict,
                                  config_types: np.ndarray,
-                                 model_names: List[str]) -> Tuple[List[str], List[List[np.ndarray]]]:
+                                 model_names: List[str],
+                                 config_type_groupings: List[List[str]] = None) -> Tuple[List[str], List[List[np.ndarray]]]:
     """
     Splits each model's combined (concatenated-over-profiles) per-config error array into one
     group per unique config_type (in order of first appearance in config_types), as the
     dataset_names / model_datasets violin_plot expects - i.e. one x-axis column per config_type.
+
+    When ``config_type_groupings`` is given (a list of lists of config_type strings, e.g.
+    ``[["RS", "PS"], ["TS", "Int"]]``), the config_types named in each inner list are combined
+    into a single dataset column instead (labelled by joining them with "+"), in the order the
+    groupings are given; any config_type not named in any grouping still gets its own column, in
+    order of first appearance, after the grouped columns.
     """
     unique_config_types = list(dict.fromkeys(config_types.tolist()))
-    model_datasets = [[combined_errors[model_name][config_types == config_type] for model_name in model_names]
-                      for config_type in unique_config_types]
-    return unique_config_types, model_datasets
+    if config_type_groupings:
+        grouped_config_types = {config_type for group in config_type_groupings for config_type in group}
+        dataset_names = ["+".join(group) for group in config_type_groupings]
+        dataset_names += [config_type for config_type in unique_config_types if config_type not in grouped_config_types]
+        config_type_groups = (list(config_type_groupings)
+                              + [[config_type] for config_type in unique_config_types if config_type not in grouped_config_types])
+    else:
+        dataset_names = unique_config_types
+        config_type_groups = [[config_type] for config_type in unique_config_types]
+
+    model_datasets = [[combined_errors[model_name][np.isin(config_types, group)] for model_name in model_names]
+                      for group in config_type_groups]
+    return dataset_names, model_datasets
 
 
 def _aggregate_by_profile_groups(values_per_profile: List[np.ndarray], groups: List[List[int]]) -> Tuple[np.ndarray, np.ndarray]:
@@ -83,7 +100,9 @@ def run_multi_react_barrier(test_trj_fpaths: List[str],
                             fair_chem_task: str = None,
                             fair_chem_setting: str = None,
                             split_violin_by_config_type: bool = False,
-                            plot_each_barrier: bool = False):
+                            plot_each_barrier: bool = False,
+                            violin_x_labels: List[str] = None,
+                            config_type_groupings: List[List[str]] = None):
     """
     Run a reaction barrier comparison for all test_trj_fpath in test_trj_fpaths, report the absolute energy and force RMSEs over all profiles for each model,
     and report the RMSE in predicted barrier height for each model. These RMSE values are output to the terminal as a table, immediately followed by a
@@ -107,6 +126,17 @@ def run_multi_react_barrier(test_trj_fpaths: List[str],
     ``plot`` argument: when False (the default) each trajectory's own energy-error /
     reaction-profile / force-error plots are skipped (we draw our own aggregate violin plots
     below instead); when True those per-trajectory plots are produced too.
+
+    ``violin_x_labels``, when given, overrides the ``dataset_names`` (x-axis column labels) used
+    for the aggregate energy- and force-error violin plots, in place of the ``config_type``
+    values ``split_violin_by_config_type`` derives (or "All Profiles" when that is unset). Its
+    length must match the number of dataset columns.
+
+    ``config_type_groupings``, when given (and ``split_violin_by_config_type`` is set), combines
+    several ``config_type`` values into a single violin-plot column instead of giving each its
+    own, e.g. ``[["RS", "PS"], ["TS", "Int"]]`` groups "RS"/"PS" configs into one column and
+    "TS"/"Int" configs into another. Any config_type not named in any grouping still gets its own
+    column.
     """
     # one reaction_barrier_comparison call per trajectory - plot_each_barrier controls whether
     # its per-trajectory energy-error / reaction-profile / force-error plots are produced (we
@@ -228,27 +258,45 @@ def run_multi_react_barrier(test_trj_fpaths: List[str],
     save_name_prefix = f"{save_name}_" if save_name else ""
 
     if split_violin_by_config_type:
-        energy_dataset_names, energy_model_datasets = _split_errors_by_config_type(combined_energy_errors, combined_config_types, model_names)
+        energy_dataset_names, energy_model_datasets = _split_errors_by_config_type(
+            combined_energy_errors, combined_config_types, model_names, config_type_groupings=config_type_groupings)
     else:
         energy_dataset_names, energy_model_datasets = ["All Profiles"], [[combined_energy_errors[model_name] for model_name in model_names]]
+
+    if violin_x_labels is not None:
+        assert len(violin_x_labels) == len(energy_dataset_names), (
+            f"violin_x_labels has {len(violin_x_labels)} entries but there are "
+            f"{len(energy_dataset_names)} dataset columns to label.")
+        energy_dataset_names = violin_x_labels
 
     violin_plot(energy_model_datasets,
                 formatted_model_names,
                 energy_dataset_names,
                 save_fp=f"{plot_dir_irc}/{save_name_prefix}multi_energy_errors_violin.png",
-                plot_settings=violin_settings._replace(y_label=f"Energy Error ({energy_units})", xtick_labels=split_violin_by_config_type))
+                plot_settings=violin_settings._replace(y_label=f"Energy Error ({energy_units})", 
+                                                       xtick_labels=split_violin_by_config_type,
+                                                       ylim=energies_ylim))
 
     if include_forces:
         if split_violin_by_config_type:
-            force_dataset_names, force_model_datasets = _split_errors_by_config_type(combined_force_errors, combined_config_types, model_names)
+            force_dataset_names, force_model_datasets = _split_errors_by_config_type(
+                combined_force_errors, combined_config_types, model_names, config_type_groupings=config_type_groupings)
         else:
             force_dataset_names, force_model_datasets = ["All Profiles"], [[combined_force_errors[model_name] for model_name in model_names]]
+
+        if violin_x_labels is not None:
+            assert len(violin_x_labels) == len(force_dataset_names), (
+                f"violin_x_labels has {len(violin_x_labels)} entries but there are "
+                f"{len(force_dataset_names)} dataset columns to label.")
+            force_dataset_names = violin_x_labels
 
         violin_plot(force_model_datasets,
                     formatted_model_names,
                     force_dataset_names,
                     save_fp=f"{plot_dir_irc}/{save_name_prefix}multi_force_errors_violin.png",
-                    plot_settings=violin_settings._replace(y_label=f"Force Error ({force_units})", xtick_labels=split_violin_by_config_type))
+                    plot_settings=violin_settings._replace(y_label=f"Force Error ({force_units})", 
+                                                           xtick_labels=split_violin_by_config_type,
+                                                           ylim=forces_ylim))
     else:
         logger.info("include_forces is False - skipping the force-error violin plot.")
 
@@ -256,7 +304,7 @@ def run_multi_react_barrier(test_trj_fpaths: List[str],
                 formatted_model_names,
                 ["All Profiles"],
                 save_fp=f"{plot_dir_irc}/{save_name_prefix}multi_barrier_energy_errors_violin.png",
-                plot_settings=violin_settings._replace(y_label=f"Barrier Energy Error ({energy_units})"))
+                plot_settings=violin_settings._replace(y_label=f"Barrier Energy Error ({energy_units})", ylim=energies_ylim))
 
     # ===== mean/variance vs. system size (number of atoms), combining every profile of a given
     # atom count into a single point =====
@@ -268,6 +316,7 @@ def run_multi_react_barrier(test_trj_fpaths: List[str],
     scaling_settings = plot_settings._replace(custom_colour_list=colours,
                                              custom_alpha_list=custom_alpha_list,
                                              x_label="Number of Atoms",
+                                             point_size=plot_settings.point_size,
                                              show_legend=False)
 
     # absolute energies
@@ -402,6 +451,11 @@ if __name__ == "__main__":
                                 # marker, when use_react_profile_format is set (default 0.3).
                                 # Only applies when plot_each_barrier is set, for the same reason
                                 # as use_react_profile_format.
+        plot_config_types:      # only applies when use_react_profile_format is set: labels each
+                                # point of the reference (DFT) series with its config_type, read
+                                # from the reference trajectory's .extxyz info line (default
+                                # False). Only applies when plot_each_barrier is set, for the
+                                # same reason as use_react_profile_format.
         split_violin_by_config_type: # whether to split the energy- / force-error violin plots
                                 # into one column per config_type found in each trajectory's
                                 # .extxyz info line (e.g. "TS" / "min"), in place of the single
@@ -412,6 +466,16 @@ if __name__ == "__main__":
                                 # through to reaction_barrier_comparison as its plot argument
                                 # (default False - only the aggregate violin / scaling plots
                                 # below are produced).
+        violin_x_labels:        # optional list of x-axis column labels overriding dataset_names
+                                # for the aggregate energy- / force-error violin plots, in place
+                                # of the config_type values split_violin_by_config_type derives
+                                # (or "All Profiles" when that is unset). Its length must match
+                                # the number of dataset columns.
+        config_type_groupings: # optional list of lists of config_type strings, e.g.
+                                # [["RS", "PS"], ["TS", "Int"]], grouping those config_types into
+                                # one violin-plot column apiece instead of giving each its own
+                                # (only applies when split_violin_by_config_type is set). Any
+                                # config_type not named in any grouping still gets its own column.
 
     Any omitted field is set to None.
     """
@@ -468,8 +532,11 @@ if __name__ == "__main__":
     custom_colour_dict = resolved["custom_colour_dict"]
     use_react_profile_format = resolved["use_react_profile_format"]
     profile_segment_halfwidth = resolved["profile_segment_halfwidth"]
+    plot_config_types = resolved["plot_config_types"]
     split_violin_by_config_type = resolved["split_violin_by_config_type"]
     plot_each_barrier = resolved["plot_each_barrier"]
+    violin_x_labels = resolved["violin_x_labels"]
+    config_type_groupings = resolved["config_type_groupings"]
     del resolved
 
     # resolve the requested device (i.e. fall back to 'cpu' if the GPU is not available)
@@ -487,9 +554,11 @@ if __name__ == "__main__":
                                 cust_legend_colours=cust_legend_colours,
                                 cust_legend_labels=cust_legend_labels,
                                 cust_legend_linestyles=cust_legend_linestyles,
+                                point_size=12.0,
                                 custom_colour_dict=custom_colour_dict,
                                 use_react_profile_format=use_react_profile_format,
-                                profile_segment_halfwidth=profile_segment_halfwidth)
+                                profile_segment_halfwidth=profile_segment_halfwidth,
+                                plot_config_types=plot_config_types)
 
     run_multi_react_barrier(test_trj_fpaths,
                             model_names,
@@ -510,4 +579,6 @@ if __name__ == "__main__":
                             fair_chem_task=fair_chem_task,
                             fair_chem_setting=fair_chem_setting,
                             split_violin_by_config_type=split_violin_by_config_type,
-                            plot_each_barrier=plot_each_barrier)
+                            plot_each_barrier=plot_each_barrier,
+                            violin_x_labels=violin_x_labels,
+                            config_type_groupings=config_type_groupings)
